@@ -1,0 +1,20 @@
+/* Sunspill Grand Prix — page shell. The game itself is one canvas;
+   this only centres it on a dusk backdrop and scales it to fit. */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: radial-gradient(120% 90% at 50% 0%, #3a2b52 0%, #241a38 55%, #150f24 100%);
+  display: grid; place-items: center; overflow: hidden;
+  font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+}
+#stage { position: relative; width: min(100vw, calc(100vh * 16 / 9)); }
+#game {
+  display: block; width: 100%; aspect-ratio: 16 / 9; height: auto;
+  border-radius: 10px; box-shadow: 0 24px 70px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.08);
+  background: #79a85b;
+}
+#fallback {
+  position: absolute; inset: auto 24px 18px 24px; margin: 0; text-align: center;
+  color: #ffe9c9; font-size: 15px; text-shadow: 0 1px 3px rgba(0,0,0,.6);
+}
+</style>
