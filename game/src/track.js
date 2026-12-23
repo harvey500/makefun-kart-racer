@@ -1,138 +1,100 @@
-// track.js — the Sunspill circuit: a closed Catmull-Rom centreline
-// sampled once, plus everything that asks "where am I on it?".
-// One lap is a hairpin, a fast sweep past the pond, a chicane by the
-// grandstand and a long back straight. A dirt cut across the hairpin
-// is shorter but slow: the shortcut you find by trying.
+// Sunset circuit geometry: a closed spline through hand-placed corners,
+// sampled once so racing, rendering and the minimap share one truth.
 
-export const ROAD_HALF = 86;          // half the asphalt width, px
-export const SAMPLES = 900;           // centreline samples per lap
+export const WORLD = { w: 2600, h: 1700 };
+export const ROAD_HALF = 86;
 
-// Control points of the centreline, clockwise from the start line.
-const CONTROL = [
-  [0, 620], [520, 620], [980, 560], [1240, 380], [1290, 90],
-  [1120, -190], [820, -300], [560, -210], [430, 30], [470, 270],
-  [300, 430], [30, 400], [-260, 470], [-430, 300], [-400, 20],
-  [-560, -240], [-880, -330], [-1180, -210], [-1290, 90],
-  [-1120, 380], [-760, 560], [-380, 620],
+const CORNERS = [
+  [420, 1250], [760, 1320], [1180, 1280], [1520, 1360], [1960, 1300],
+  [2280, 1080], [2200, 760], [1880, 640], [1960, 380], [1620, 250],
+  [1220, 360], [900, 240], [560, 330], [330, 620], [470, 930],
 ];
 
-function catmull(p0, p1, p2, p3, t) {
+function splinePoint(p0, p1, p2, p3, t) {
   const t2 = t * t, t3 = t2 * t;
-  return [
-    0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t +
-      (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 +
-      (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
-    0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t +
-      (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 +
-      (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3),
-  ];
+  const mix = (a, b, c, d) => 0.5 * ((2 * b) + (-a + c) * t +
+    (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+  return [mix(p0[0], p1[0], p2[0], p3[0]), mix(p0[1], p1[1], p2[1], p3[1])];
 }
 
-// Build the sampled centreline with tangents, normals and curvature.
-export function buildTrack() {
+export function buildTrack(samplesPerCorner = 44) {
   const pts = [];
-  const n = CONTROL.length;
-  for (let i = 0; i < SAMPLES; i++) {
-    const f = (i / SAMPLES) * n, seg = Math.floor(f), t = f - seg;
-    const p = catmull(
-      CONTROL[(seg + n - 1) % n], CONTROL[seg % n],
-      CONTROL[(seg + 1) % n], CONTROL[(seg + 2) % n], t);
-    pts.push({ x: p[0], y: p[1] });
+  const n = CORNERS.length;
+  for (let i = 0; i < n; i++) {
+    const p0 = CORNERS[(i + n - 1) % n], p1 = CORNERS[i];
+    const p2 = CORNERS[(i + 1) % n], p3 = CORNERS[(i + 2) % n];
+    for (let s = 0; s < samplesPerCorner; s++) {
+      pts.push(splinePoint(p0, p1, p2, p3, s / samplesPerCorner));
+    }
   }
-  let length = 0;
-  for (let i = 0; i < SAMPLES; i++) {
-    const a = pts[i], b = pts[(i + 1) % SAMPLES], c = pts[(i + SAMPLES - 1) % SAMPLES];
-    a.seg = Math.hypot(b.x - a.x, b.y - a.y);
-    length += a.seg;
-    const tx = b.x - c.x, ty = b.y - c.y, m = Math.hypot(tx, ty) || 1;
-    a.tx = tx / m; a.ty = ty / m;          // tangent (direction of travel)
-    a.nx = -a.ty; a.ny = a.tx;             // left normal
-    a.dist = length;                        // metres-ish along the lap
+  const seg = [], cum = [0];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    seg.push(d);
+    cum.push(cum[i] + d);
   }
-  for (let i = 0; i < SAMPLES; i++) {       // curvature: heading change ahead
-    const a = pts[i], b = pts[(i + 14) % SAMPLES];
-    a.curve = Math.abs(Math.atan2(
-      a.tx * b.ty - a.ty * b.tx, a.tx * b.tx + a.ty * b.ty));
-  }
-  return { pts, length };
+  return { pts, seg, cum, length: cum[pts.length], count: pts.length };
 }
 
-export const wrapIndex = (i) => ((i % SAMPLES) + SAMPLES) % SAMPLES;
+export function pointAt(track, index) {
+  const i = ((index % track.count) + track.count) % track.count;
+  const a = track.pts[i], b = track.pts[(i + 1) % track.count];
+  return { x: a[0], y: a[1], angle: Math.atan2(b[1] - a[1], b[0] - a[0]), index: i };
+}
 
-// Nearest centreline sample to (x, y), searching a window around a hint
-// index so a kart can never snap to a far-off part of the circuit.
-export function nearestSample(track, x, y, hint) {
+// Nearest centreline sample near a hint index; karts move smoothly, so a
+// local window is enough and keeps eight racers cheap every frame.
+export function nearestOnTrack(track, x, y, hint = 0) {
   let best = hint, bestD = Infinity;
-  for (let k = -70; k <= 70; k++) {
-    const i = wrapIndex(hint + k), p = track.pts[i];
-    const d = (p.x - x) ** 2 + (p.y - y) ** 2;
+  for (let off = -70; off <= 130; off++) {
+    const i = (((hint + off) % track.count) + track.count) % track.count;
+    const p = track.pts[i];
+    const d = (p[0] - x) ** 2 + (p[1] - y) ** 2;
     if (d < bestD) { bestD = d; best = i; }
   }
-  return best;
+  const here = pointAt(track, best);
+  const side = Math.sign((x - here.x) * -Math.sin(here.angle) +
+    (y - here.y) * Math.cos(here.angle)) || 1;
+  return { index: best, dist: Math.sqrt(bestD), side, angle: here.angle,
+    arc: track.cum[best] };
 }
 
-// The dirt shortcut: a corridor cutting the hairpin on the east side.
-// Returns 0..1 how deep inside the corridor a point sits.
-const CUT_A = [1180, 470], CUT_B = [1010, -60];
-export function shortcutDepth(x, y) {
-  const vx = CUT_B[0] - CUT_A[0], vy = CUT_B[1] - CUT_A[1];
-  const t = Math.max(0, Math.min(1,
-    ((x - CUT_A[0]) * vx + (y - CUT_A[1]) * vy) / (vx * vx + vy * vy)));
-  const d = Math.hypot(x - (CUT_A[0] + vx * t), y - (CUT_A[1] + vy * t));
-  return Math.max(0, 1 - d / 95);
-}
-export const CUT = { a: CUT_A, b: CUT_B };
-
-// What is under a kart: 'road' | 'kerb' | 'dirt' | 'grass', and how far
-// from the centreline it sits (signed, left positive).
-export function surfaceAt(track, x, y, sampleIdx) {
-  const p = track.pts[sampleIdx];
-  const side = (x - p.x) * p.nx + (y - p.y) * p.ny;
-  const off = Math.abs(side);
-  if (off <= ROAD_HALF) return { kind: 'road', side };
-  if (off <= ROAD_HALF + 16) return { kind: 'kerb', side };
-  if (shortcutDepth(x, y) > 0.25) return { kind: 'dirt', side };
-  return { kind: 'grass', side };
+export function surfaceAt(near) {
+  if (near.dist <= ROAD_HALF) return 'road';
+  if (near.dist <= ROAD_HALF + 34) return 'kerb';
+  if (near.dist <= ROAD_HALF + 120) return 'grass';
+  return 'meadow';
 }
 
-// Item-box rows: sample index + lateral offsets across the road.
-export const ITEM_ROWS = [120, 300, 470, 640, 800].map((at) => ({
-  at, offsets: [-52, 0, 52],
-}));
+export function gridSlot(track, slot) {
+  const back = 26 + Math.floor(slot / 2) * 74;
+  const lane = slot % 2 === 0 ? -42 : 42;
+  const base = pointAt(track, track.count - Math.round(back / 9));
+  return {
+    x: base.x - Math.sin(base.angle) * lane,
+    y: base.y + Math.cos(base.angle) * lane,
+    angle: base.angle, index: base.index,
+  };
+}
 
-// Deterministic scenery: trees, rocks, lamps and the pond, kept clear
-// of the asphalt. Seeded so every run (and screenshot) matches.
-export function buildScenery(track, rng) {
-  const trees = [], rocks = [], lamps = [];
-  for (let i = 0; i < 260; i++) {
-    const x = -1650 + rng() * 3300, y = -720 + rng() * 1750;
-    const near = nearestSample(track, x, y, Math.floor(rng() * SAMPLES));
-    // coarse global check: sample the centreline every 6th point
-    let clear = true;
-    for (let j = 0; j < SAMPLES; j += 6) {
-      const p = track.pts[j];
-      if ((p.x - x) ** 2 + (p.y - y) ** 2 < 190 ** 2) { clear = false; break; }
+export function itemBoxRows(track) {
+  const rows = [];
+  for (const frac of [0.08, 0.27, 0.46, 0.65, 0.84]) {
+    const at = pointAt(track, Math.floor(track.count * frac));
+    const row = [];
+    for (const lane of [-58, -29, 0, 29, 58]) {
+      row.push({ x: at.x - Math.sin(at.angle) * lane,
+        y: at.y + Math.cos(at.angle) * lane, taken: 0 });
     }
-    if (!clear || shortcutDepth(x, y) > 0.1) continue;
-    const r = rng();
-    if (r < 0.72) trees.push({ x, y, s: 0.8 + rng() * 0.9, hue: rng() });
-    else if (r < 0.9) rocks.push({ x, y, s: 0.6 + rng() * 1.1, rot: rng() * 6.28 });
-    void near;
+    rows.push(row);
   }
-  for (let i = 0; i < SAMPLES; i += 45) {
-    const p = track.pts[i], side = (i / 45) % 2 ? 1 : -1;
-    lamps.push({ x: p.x + p.nx * side * (ROAD_HALF + 34),
-                 y: p.y + p.ny * side * (ROAD_HALF + 34) });
-  }
-  return { trees, rocks, lamps, pond: { x: -760, y: -60, rx: 300, ry: 190 } };
+  return rows;
 }
 
-// World bounds, for the minimap and title-screen course map.
-export function trackBounds(track) {
-  let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
-  for (const p of track.pts) {
-    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
-    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
-  }
-  return { minX, minY, maxX, maxY };
+export function boostPads(track) {
+  return [0.17, 0.38, 0.58, 0.78, 0.94].map((frac) => {
+    const at = pointAt(track, Math.floor(track.count * frac));
+    return { x: at.x, y: at.y, angle: at.angle };
+  });
 }
